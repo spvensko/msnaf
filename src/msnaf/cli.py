@@ -14,7 +14,18 @@ def build_parser():
     parser.add_argument("--refs", required=True, help="Path to the extracted SNAF reference bundle.")
     parser.add_argument("--genome-fasta", required=True, help="Path to the reference genome FASTA used for offline UTR sequence lookup.")
     parser.add_argument("--output", required=True, help="CSV path to write.")
-    parser.add_argument("--strict", action="store_true", help="Require start-codon support.")
+    parser.add_argument("--strict", action="store_true", help="Require start-codon support (drops junctions with none).")
+    parser.add_argument(
+        "--frame-mode",
+        choices=["all", "prefer", "best"],
+        default="all",
+        help=(
+            "Which reading frames to translate. 'all' emits every phase (default, "
+            "historical). 'prefer' emits only GENCODE-supported phases, falling back "
+            "to all three when none is supported. 'best' emits only the best-supported "
+            "phase, same fallback."
+        ),
+    )
     parser.add_argument(
         "--filter-mode",
         choices=["maxmin", "prevalance"],
@@ -103,6 +114,7 @@ def main():
         genome_fasta_path=args.genome_fasta,
         output_path=args.output,
         strict=args.strict,
+        frame_mode=args.frame_mode,
         filter_mode=args.filter_mode,
         not_in_db=args.not_in_db,
         use_tcga_control=not args.skip_tcga_control,

@@ -163,6 +163,7 @@ def export_peptides(
     genome_fasta_path: str,
     output_path: str,
     strict: bool = False,
+    frame_mode: str = "all",
     filter_mode: str = "maxmin",
     not_in_db: bool = False,
     use_tcga_control: bool = True,
@@ -217,7 +218,7 @@ def export_peptides(
         )
         log(f"filtering complete: {len(query.valid)} valid, {len(query.invalid)} filtered out")
         log("translating retained junctions")
-        records = collect_records(query.valid, reference, strict=strict)
+        records = collect_records(query.valid, reference, strict=strict, frame_mode=frame_mode)
         log(f"translation complete: {len(records)} peptide rows")
         result = pd.DataFrame.from_records(
             records,
@@ -242,13 +243,13 @@ def export_peptides(
         reference.genome.close()
 
 
-def collect_records(valid_uids: list[str], reference: ReferenceData, strict: bool = False) -> list[dict]:
+def collect_records(valid_uids: list[str], reference: ReferenceData, strict: bool = False, frame_mode: str = "all") -> list[dict]:
     records = []
     total = len(valid_uids)
     for index, uid in enumerate(valid_uids, start=1):
         if index == 1 or index % 250 == 0 or index == total:
             log(f"translating junction {index}/{total}")
-        records.extend(translate_uid(uid, reference, strict=strict))
+        records.extend(translate_uid(uid, reference, strict=strict, frame_mode=frame_mode))
     return records
 
 
@@ -538,7 +539,7 @@ def uid_is_in_db(uid: str, dict_exonlist: dict) -> bool:
     )
 
 
-def translate_uid(uid: str, reference: ReferenceData, strict: bool = False, ks: tuple[int, ...] = (9, 10)) -> list[dict]:
+def translate_uid(uid: str, reference: ReferenceData, strict: bool = False, frame_mode: str = "all", ks: tuple[int, ...] = (9, 10)) -> list[dict]:
     event_type = detect_type(uid)
     if event_type == "invalid":
         return []
@@ -575,8 +576,31 @@ def translate_uid(uid: str, reference: ReferenceData, strict: bool = False, ks: 
         for phase, pssc_value, enst, strand_value in supports:
             support_phases_dict.setdefault(phase, []).append((pssc_value, enst, strand_value))
 
+    # Which reading frames to emit.
+    #
+    #   all     every phase, regardless of annotation (historical behaviour:
+    #           two of the three peptides per junction are wrong by
+    #           construction).
+    #   prefer  the phases GENCODE supports, but fall back to all three when it
+    #           supports none. 31% of junctions reaching the FASTA have no
+    #           transcript with a 5' start codon, so an evidence requirement
+    #           without a fallback silently deletes them -- which is what
+    #           --strict does, losing 50% of junctions (553 -> 278) and 17
+    #           designed truth junctions outright.
+    #   best    only the best-supported phase, same fallback.
+    #
+    # strict is kept as-is for backwards compatibility: it drops a junction
+    # entirely when nothing supports it.
+    supported = [p for p in (0, 1, 2) if support_phases_dict.get(p)]
+    if frame_mode == "prefer" and supported:
+        phases = supported
+    elif frame_mode == "best" and supported:
+        phases = [max(supported, key=lambda p: len(support_phases_dict[p]))]
+    else:
+        phases = [0, 1, 2]
+
     records = []
-    for phase in [0, 1, 2]:
+    for phase in phases:
         evidences = tuple(support_phases_dict.get(phase, []))
         if strict and len(evidences) == 0:
             continue
@@ -808,6 +832,19 @@ def get_support_phase(
             phase = 0 if remainder == 1 else 2 if remainder == 2 else 1
             supports.append((phase, pssc, enst, strand))
     elif strand == "-":
+        # df_start_codon.txt stores the GTF 'start' field -- the LOWEST genomic
+        # coordinate -- for both strands. On the plus strand that is the start
+        # codon's first base, but on the minus strand the first base in
+        # transcript order is the HIGHEST coordinate, i.e. start + 2. Verified
+        # against GENCODE v37: ENSG00000198604 table 34874602 vs GTF 34874602-
+        # 34874604(-); ENSG00000241973 20838711/20858723 vs 20838711-20838713
+        # and 20858723-20858725; ENSG00000069509 44542830 vs 44542830-44542832.
+        #
+        # Counting from the wrong end of the codon shifts n_bases by 2, i.e.
+        # -1 mod 3, so every minus-strand junction was assigned a phase one too
+        # high: 17/17 disagreed with the designed-truth frame, against 0/15 on
+        # the plus strand. Correcting pssc here takes agreement 18/35 -> 35/35.
+        pssc = pssc + 2
         for enst, tran in all_trans.items():
             tran = sorted(tran, key=lambda exon: exon[0])
             flat = []
