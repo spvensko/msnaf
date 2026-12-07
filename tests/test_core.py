@@ -174,8 +174,8 @@ class CoreTests(unittest.TestCase):
             tumor_prevalance_cutoff=0.1,
         )
 
-        def fake_translate(uid, reference, strict=False):
-            del reference, strict
+        def fake_translate(uid, reference, strict=False, frame_mode="all"):
+            del reference, strict, frame_mode
             return [{"uid": uid, "coord": "c", "peptide": "P", "coding_sequence": "ATG", "peptide_context": "XPY"}]
 
         with patch("msnaf.core.translate_uid", fake_translate):
